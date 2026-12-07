@@ -108,7 +108,6 @@ export async function POST(req: NextRequest) {
     const sdkQuestions = toSdkQuestions(questions);
     const sdkInput = toSdkInput(inputBlocks);
 
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const rawResult = await ai.decisions.create({
       model: "gemini-decision-1",
       // eslint-disable-next-line @typescript-eslint/no-explicit-any

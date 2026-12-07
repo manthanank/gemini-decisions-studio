@@ -68,12 +68,15 @@ gemini-decisions-studio/
 │       ├── templates.ts             # Curated domain templates
 │       ├── types.ts                 # Shared request/response/rule types
 │       └── validation.ts            # Key, option & payload validation
+├── .github/workflows/ci.yml         # Automated typecheck, lint, test & build CI
 ├── .editorconfig
 ├── .env.example
 ├── .gitignore
 ├── CHANGELOG.md
 ├── CONTRIBUTING.md
 ├── LICENSE
+├── eslint.config.mjs
+├── netlify.toml
 ├── next.config.mjs
 ├── package.json
 ├── postcss.config.mjs
@@ -111,6 +114,7 @@ Open [http://localhost:3000](http://localhost:3000) (or specify a custom port wi
 
 ```bash
 npx tsc --noEmit
+npm run lint
 npm test
 npm run build
 npm start

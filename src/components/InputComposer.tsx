@@ -352,6 +352,7 @@ export function InputComposer({
                   </div>
                 </div>
                 {att.kind === "image" && att.previewUrl && (
+                  // eslint-disable-next-line @next/next/no-img-element -- Client blob/data URL preview cannot use next/image optimization
                   <img
                     src={att.previewUrl}
                     alt={att.name}
