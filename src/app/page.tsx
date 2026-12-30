@@ -64,11 +64,16 @@ export default function DecisionsStudioPage() {
   const [showKeyModal, setShowKeyModal] = useState<boolean>(false);
 
   useEffect(() => {
-    const savedKey = window.localStorage.getItem(STORAGE_KEY_API) ?? "";
-    if (savedKey) setSessionKey(savedKey);
+    try {
+      const savedKey = window.localStorage.getItem(STORAGE_KEY_API) ?? "";
+      if (savedKey) setSessionKey(savedKey);
+    } catch {}
 
     fetch("/api/decisions")
-      .then((res) => res.json())
+      .then((res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.json();
+      })
       .then((data: { hasServerApiKey?: boolean }) => {
         setHasServerKey(Boolean(data.hasServerApiKey));
       })
@@ -485,11 +490,13 @@ export default function DecisionsStudioPage() {
         onSave={(nextKey, nextSim) => {
           setSessionKey(nextKey);
           setForceSimulate(nextSim);
-          if (nextKey) {
-            window.localStorage.setItem(STORAGE_KEY_API, nextKey);
-          } else {
-            window.localStorage.removeItem(STORAGE_KEY_API);
-          }
+          try {
+            if (nextKey) {
+              window.localStorage.setItem(STORAGE_KEY_API, nextKey);
+            } else {
+              window.localStorage.removeItem(STORAGE_KEY_API);
+            }
+          } catch {}
         }}
       />
     </div>

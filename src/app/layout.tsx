@@ -2,6 +2,9 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
+  metadataBase: new URL(
+    process.env.NEXT_PUBLIC_SITE_URL || "https://gemini-decisions-studio.netlify.app",
+  ),
   title: "Gemini Decisions Studio | gemini-decision-1 Workbench",
   description:
     "Interactive multimodal decision workbench, probability calibrator, and deterministic routing engine powered by the Gemini Decisions API.",

@@ -141,8 +141,7 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json(responsePayload);
   } catch (err: unknown) {
-    const message =
-      err instanceof Error ? err.message : "Failed to evaluate Gemini Decisions API request.";
+    console.error("[Gemini Decisions API] Evaluation error:", err);
     const status =
       typeof err === "object" &&
       err !== null &&
@@ -150,12 +149,21 @@ export async function POST(req: NextRequest) {
       typeof (err as { status: unknown }).status === "number"
         ? (err as { status: number }).status
         : 500;
+    const safeStatus = status >= 400 && status < 600 ? status : 500;
+    const clientMessage =
+      safeStatus === 400
+        ? "Invalid Gemini Decisions API request parameters."
+        : safeStatus === 401 || safeStatus === 403
+          ? "Gemini API authentication failed. Verify your API key."
+          : safeStatus === 429
+            ? "Gemini API rate limit exceeded. Try again shortly or use Simulator Mode."
+            : "Failed to evaluate Gemini Decisions API request.";
 
     return NextResponse.json(
       {
-        error: message,
+        error: clientMessage,
       },
-      { status: status >= 400 && status < 600 ? status : 500 },
+      { status: safeStatus },
     );
   }
 }
