@@ -65,7 +65,9 @@ export default function DecisionsStudioPage() {
 
   useEffect(() => {
     try {
-      const savedKey = window.localStorage.getItem(STORAGE_KEY_API) ?? "";
+      const legacyKey = window.localStorage.getItem(STORAGE_KEY_API);
+      if (legacyKey) window.localStorage.removeItem(STORAGE_KEY_API);
+      const savedKey = window.sessionStorage.getItem(STORAGE_KEY_API) ?? "";
       if (savedKey) setSessionKey(savedKey);
     } catch {}
 
@@ -491,10 +493,11 @@ export default function DecisionsStudioPage() {
           setSessionKey(nextKey);
           setForceSimulate(nextSim);
           try {
+            window.localStorage.removeItem(STORAGE_KEY_API);
             if (nextKey) {
-              window.localStorage.setItem(STORAGE_KEY_API, nextKey);
+              window.sessionStorage.setItem(STORAGE_KEY_API, nextKey);
             } else {
-              window.localStorage.removeItem(STORAGE_KEY_API);
+              window.sessionStorage.removeItem(STORAGE_KEY_API);
             }
           } catch {}
         }}

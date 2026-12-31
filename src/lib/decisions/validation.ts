@@ -1,6 +1,24 @@
 import type { DecisionInputBlock, QuestionConfig } from "./types";
 
 const QUESTION_KEY_REGEX = /^[A-Za-z0-9_-]{1,64}$/;
+const MAX_INLINE_BASE64_CHARS = 10_000_000;
+const ALLOWED_MIME_PREFIXES = ["image/", "audio/", "video/"];
+
+function isAllowedMimeType(mime: unknown): boolean {
+  if (typeof mime !== "string" || !mime.trim()) return false;
+  const lower = mime.toLowerCase().trim();
+  return lower === "application/pdf" || ALLOWED_MIME_PREFIXES.some((p) => lower.startsWith(p));
+}
+
+function isSafeHttpsUri(uri: unknown): boolean {
+  if (typeof uri !== "string") return false;
+  try {
+    const parsed = new URL(uri.trim());
+    return parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
 
 export type ValidationResult = {
   valid: boolean;
@@ -46,10 +64,47 @@ export function validateDecisionRequest(
   const errors: string[] = [];
   const warnings: string[] = [];
 
-  const hasContent = inputBlocks.some((block) => {
-    if (block.type === "text") return block.text.trim().length > 0;
-    return Boolean(block.data || block.uri);
-  });
+  if (!Array.isArray(inputBlocks) || !Array.isArray(questions)) {
+    return {
+      valid: false,
+      errors: ["inputBlocks and questions must be arrays."],
+      warnings: [],
+    };
+  }
+
+  let hasContent = false;
+  for (const block of inputBlocks) {
+    if (!block || typeof block !== "object") {
+      errors.push("Each input block must be an object.");
+      continue;
+    }
+    if (block.type === "text") {
+      if (typeof block.text === "string" && block.text.trim().length > 0) {
+        hasContent = true;
+      }
+      continue;
+    }
+    if (block.type === "image" || block.type === "audio" || block.type === "video" || block.type === "document") {
+      if (!isAllowedMimeType(block.mime_type)) {
+        errors.push(`Unsupported media MIME type for "${block.type}" block.`);
+      }
+      if (block.uri !== undefined && block.uri !== "") {
+        if (!isSafeHttpsUri(block.uri)) {
+          errors.push(`Media block "${block.type}" URI must be a valid HTTPS URL.`);
+        } else {
+          hasContent = true;
+        }
+      } else if (typeof block.data === "string" && block.data.length > 0) {
+        if (block.data.length > MAX_INLINE_BASE64_CHARS) {
+          errors.push(`Inline media payload for "${block.type}" exceeds maximum allowed size.`);
+        } else {
+          hasContent = true;
+        }
+      }
+      continue;
+    }
+    errors.push("Unsupported input block type.");
+  }
 
   if (!hasContent) {
     errors.push("Shared input cannot be empty. Provide text, JSON, or a media attachment.");
@@ -65,6 +120,10 @@ export function validateDecisionRequest(
   const seenKeys = new Set<string>();
 
   for (const q of questions) {
+    if (!q || typeof q !== "object" || typeof q.id !== "string" || typeof q.instructions !== "string") {
+      errors.push("Each question must be an object with string id and instructions.");
+      continue;
+    }
     if (!QUESTION_KEY_REGEX.test(q.id)) {
       errors.push(
         `Question key "${q.id}" must be 1–64 ASCII characters matching [A-Za-z0-9_-]+.`,
@@ -80,6 +139,10 @@ export function validateDecisionRequest(
     }
 
     if (q.type === "choice") {
+      if (!q.criteria || typeof q.criteria !== "object" || Array.isArray(q.criteria)) {
+        errors.push(`Choice question "${q.id}" criteria must be an object map.`);
+        continue;
+      }
       const optionKeys = Object.keys(q.criteria);
       if (optionKeys.length < 2 || optionKeys.length > 255) {
         errors.push(`Choice question "${q.id}" must have between 2 and 255 options.`);
@@ -96,6 +159,10 @@ export function validateDecisionRequest(
         }
       }
     } else if (q.type === "score") {
+      if (!Array.isArray(q.criteria)) {
+        errors.push(`Score question "${q.id}" criteria must be an array of rubric levels.`);
+        continue;
+      }
       if (q.criteria.length < 2 || q.criteria.length > 255) {
         errors.push(`Score question "${q.id}" must have between 2 and 255 rubric levels.`);
       }
@@ -105,10 +172,12 @@ export function validateDecisionRequest(
         );
       }
       q.criteria.forEach((level, idx) => {
-        if (!level.trim()) {
+        if (typeof level !== "string" || !level.trim()) {
           errors.push(`Score question "${q.id}" level ${idx} cannot be empty.`);
         }
       });
+    } else if (q.type !== "noul") {
+      errors.push(`Question "${String((q as { id?: unknown }).id ?? "unknown")}" has unsupported type.`);
     }
   }
 

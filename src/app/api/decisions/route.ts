@@ -73,17 +73,76 @@ export async function GET() {
   });
 }
 
+const MAX_REQUEST_BYTES = 10 * 1024 * 1024;
+const RATE_WINDOW_MS = 60_000;
+const RATE_LIMIT_MAX_ENTRIES = 1_000;
+const rateBuckets = new Map<string, { count: number; resetAt: number }>();
+
+function getClientIp(req: NextRequest): string {
+  const xff = req.headers.get("x-forwarded-for");
+  if (xff) return xff.split(",")[0]?.trim() || "unknown";
+  return req.headers.get("x-real-ip")?.trim() || "unknown";
+}
+
+function checkRateLimit(key: string, maxRequests: number): { allowed: boolean; retryAfterSec: number } {
+  const now = Date.now();
+  const existing = rateBuckets.get(key);
+  if (!existing || now >= existing.resetAt) {
+    if (rateBuckets.size >= RATE_LIMIT_MAX_ENTRIES) {
+      for (const [k, v] of rateBuckets) {
+        if (now >= v.resetAt) rateBuckets.delete(k);
+      }
+      if (rateBuckets.size >= RATE_LIMIT_MAX_ENTRIES) {
+        const oldest = rateBuckets.keys().next().value;
+        if (oldest !== undefined) rateBuckets.delete(oldest);
+      }
+    }
+    rateBuckets.set(key, { count: 1, resetAt: now + RATE_WINDOW_MS });
+    return { allowed: true, retryAfterSec: 0 };
+  }
+  if (existing.count >= maxRequests) {
+    return { allowed: false, retryAfterSec: Math.max(1, Math.ceil((existing.resetAt - now) / 1000)) };
+  }
+  existing.count += 1;
+  return { allowed: true, retryAfterSec: 0 };
+}
+
 export async function POST(req: NextRequest) {
+  const declaredLength = Number(req.headers.get("content-length") ?? 0);
+  if (Number.isFinite(declaredLength) && declaredLength > MAX_REQUEST_BYTES) {
+    return NextResponse.json({ error: "Request payload exceeds 10 MB limit." }, { status: 413 });
+  }
+
+  let rawText: string;
+  try {
+    rawText = await req.text();
+  } catch {
+    return NextResponse.json({ error: "Failed to read request body." }, { status: 400 });
+  }
+
+  if (Buffer.byteLength(rawText, "utf8") > MAX_REQUEST_BYTES) {
+    return NextResponse.json({ error: "Request payload exceeds 10 MB limit." }, { status: 413 });
+  }
+
   let body: EvaluateBody;
   try {
-    body = (await req.json()) as EvaluateBody;
+    const parsed: unknown = JSON.parse(rawText);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return NextResponse.json({ error: "Request body must be a JSON object." }, { status: 400 });
+    }
+    body = parsed as EvaluateBody;
   } catch {
     return NextResponse.json({ error: "Invalid JSON request body." }, { status: 400 });
   }
 
   const inputBlocks = Array.isArray(body.inputBlocks) ? body.inputBlocks : [];
   const questions = Array.isArray(body.questions) ? body.questions : [];
-  const validation = validateDecisionRequest(inputBlocks, questions);
+  let validation;
+  try {
+    validation = validateDecisionRequest(inputBlocks, questions);
+  } catch {
+    return NextResponse.json({ error: "Malformed decision request payload." }, { status: 400 });
+  }
 
   if (!validation.valid) {
     return NextResponse.json(
@@ -95,12 +154,26 @@ export async function POST(req: NextRequest) {
   const headerKey = req.headers.get("x-gemini-api-key")?.trim();
   const envKey = process.env.GEMINI_API_KEY?.trim();
   const apiKey = headerKey || envKey;
+  const isSimulated = Boolean(body.forceSimulate || !apiKey);
 
-  if (body.forceSimulate || !apiKey) {
+  const ip = getClientIp(req);
+  const limit = checkRateLimit(
+    `decisions:${isSimulated ? "sim" : "live"}:${ip}`,
+    isSimulated ? 60 : 20,
+  );
+  if (!limit.allowed) {
+    return NextResponse.json(
+      { error: "Too many evaluation requests. Please wait before retrying." },
+      { status: 429, headers: { "Retry-After": String(limit.retryAfterSec) } },
+    );
+  }
+
+  if (isSimulated) {
     const simulated = runSimulatedDecisions(inputBlocks, questions);
     return NextResponse.json(simulated);
   }
 
+  let timeoutId: ReturnType<typeof setTimeout> | undefined;
   try {
     const start = Date.now();
     const ai = new GoogleGenAI({ apiVersion: "v1beta", apiKey });
@@ -108,13 +181,20 @@ export async function POST(req: NextRequest) {
     const sdkQuestions = toSdkQuestions(questions);
     const sdkInput = toSdkInput(inputBlocks);
 
-    const rawResult = await ai.decisions.create({
-      model: "gemini-decision-1",
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      input: sdkInput as any,
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      questions: sdkQuestions as any,
-    });
+    const rawResult = await Promise.race([
+      ai.decisions.create({
+        model: "gemini-decision-1",
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        input: sdkInput as any,
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        questions: sdkQuestions as any,
+      }),
+      new Promise<never>((_, reject) => {
+        timeoutId = setTimeout(() => {
+          reject(Object.assign(new Error("Gemini request timed out"), { status: 504 }));
+        }, 30_000);
+      }),
+    ]);
 
     const latencyMs = Date.now() - start;
     const totalInput = rawResult.usage?.total_input_tokens ?? 0;
@@ -141,7 +221,10 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json(responsePayload);
   } catch (err: unknown) {
-    console.error("[Gemini Decisions API] Evaluation error:", err);
+    console.error(
+      "[Gemini Decisions API] Evaluation error:",
+      err instanceof Error ? err.message : "Unknown error",
+    );
     const status =
       typeof err === "object" &&
       err !== null &&
@@ -157,7 +240,9 @@ export async function POST(req: NextRequest) {
           ? "Gemini API authentication failed. Verify your API key."
           : safeStatus === 429
             ? "Gemini API rate limit exceeded. Try again shortly or use Simulator Mode."
-            : "Failed to evaluate Gemini Decisions API request.";
+            : safeStatus === 504
+              ? "Gemini API request timed out. Try again or use Simulator Mode."
+              : "Failed to evaluate Gemini Decisions API request.";
 
     return NextResponse.json(
       {
@@ -165,5 +250,7 @@ export async function POST(req: NextRequest) {
       },
       { status: safeStatus },
     );
+  } finally {
+    if (timeoutId) clearTimeout(timeoutId);
   }
 }

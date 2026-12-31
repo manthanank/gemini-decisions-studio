@@ -116,17 +116,23 @@ export function InputComposer({
   const handleAddUrl = (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = urlValue.trim();
-    if (!trimmed.startsWith("https://") && !trimmed.startsWith("http://")) {
-      setUploadError("Provide a valid public or signed HTTPS URL (gs:// and YouTube URLs are not supported).");
+    let parsed: URL | null = null;
+    try {
+      parsed = new URL(trimmed);
+    } catch {
+      parsed = null;
+    }
+    if (!parsed || parsed.protocol !== "https:") {
+      setUploadError("Provide a valid public or signed HTTPS URL (http://, gs://, and YouTube URLs are not supported).");
       return;
     }
     setUploadError(null);
     onAddAttachment({
       id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-      name: trimmed.split("/").pop() || trimmed,
+      name: parsed.pathname.split("/").pop() || parsed.toString(),
       kind: urlKind,
       mimeType: urlMime,
-      uri: trimmed,
+      uri: parsed.toString(),
       resolution: urlKind === "image" || urlKind === "video" ? "low" : undefined,
     });
     setUrlValue("");
@@ -238,6 +244,7 @@ export function InputComposer({
           <input
             ref={fileInputRef}
             type="file"
+            aria-label="Upload media files"
             multiple
             accept="image/*,application/pdf,audio/*,video/*"
             className="hidden"
@@ -278,6 +285,7 @@ export function InputComposer({
               <div className="flex flex-col gap-2 sm:flex-row">
                 <input
                   type="url"
+                  aria-label="Public or signed HTTPS media URL"
                   value={urlValue}
                   onChange={(e) => setUrlValue(e.target.value)}
                   placeholder="https://storage.googleapis.com/..."
